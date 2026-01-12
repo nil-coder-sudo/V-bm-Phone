@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+    <title>Bright & Classic Rainbow Mandelbulb</title>
+    <style>
+        body, html { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #000; }
+        canvas { display: block; width: 100vw; height: 100vh; }
+        #fps { position: fixed; left: 10px; top: 10px; color: #0f0; font-family: monospace; z-index: 100; font-size: 16px; text-shadow: 1px 1px 2px #000; }
+    </style>
+</head>
+<body>
+    <div id="fps">FPS: 0</div>
+    <canvas id="c1"></canvas>
+
+<script>
+var canvas, gl;
+var glposition, glright, glforward, glup, glorigin, glx, gly;
+var lastX = 0, lastY = 0, lastDist = 0;
+var len = 2.5, ang1 = 2.8, ang2 = 0.4; 
+var cenx = 0, ceny = 0, cenz = 0;
+var frameCount = 0, lastFrameTime = performance.now();
+
+var DE_SOURCE = `
+float map(vec3 p) {
+    vec3 z = p;
+    float dr = 1.0;
+    float r = 0.0;
+    for (int i = 0; i < 5; i++) {
+        r = length(z);
+        if (r > 2.0) break;
+        float theta = acos(z.z / r) * 8.0;
+        float phi = atan(z.y, z.x) * 8.0;
+        float zr = pow(r, 8.0);
+        dr = pow(r, 7.0) * 8.0 * dr + 1.0;
+        z = zr * vec3(sin(theta) * cos(phi), sin(phi) * sin(theta), cos(theta));
+        z += p;
+    }
+    return 0.5 * log(r) * r / dr;
+}`;
+
+var VSHADER_SOURCE = `
+attribute vec4 position;
+varying vec2 vUv;
+void main() {
+    gl_Position = position;
+    vUv = position.xy;
+}`;
+
+var FSHADER_SOURCE = `
+precision highp float;
+varying vec2 vUv;
+uniform vec3 right, forward, up, origin;
+uniform float x, y;
+
+${DE_SOURCE}
+
+vec3 calcNormal(vec3 p) {
+    float eps = 0.002;
+    return normalize(vec3(
+        map(p + vec3(eps, 0, 0)) - map(p - vec3(eps, 0, 0)),
+        map(p + vec3(0, eps, 0)) - map(p - vec3(0, eps, 0)),
+        map(p + vec3(0, 0, eps)) - map(p - vec3(0, 0, eps))
+    ));
+}
+
+void main() {
+    vec3 dir = normalize(forward + right * vUv.x * x + up * vUv.y * y);
+    vec3 ro = origin;
+    float t = 0.0;
+    int hit = 0;
+    for (int i = 0; i < 80; i++) {
+        float d = map(ro + dir * t);
+        if (d < 0.004) { hit = 1; break; }
+        t += d;
+        if (t > 8.0) break;
+    }
+
+    vec3 color = vec3(0.0);
+    if (hit == 1) {
+        vec3 p = ro + dir * t;
+        vec3 n = calcNormal(p);
+        vec3 lightDir = normalize(vec3(0.5, 1.0, 0.5));
+        
+        // 保持全亮光照，但稍微降低環境光比例，讓原本顏色更突出
+        float diff = max(0.0, dot(n, lightDir));
+        float amb = 0.45; 
+        float bright = diff * 0.55 + amb;
+        
+        // 調回原本的「經典虹彩」算法
+        // 透過調整 r2 的係數 (10.0) 和相位差 (2.05)，找回第一張圖的多色層次感
+        float r2 = dot(p, p);
+        color.r = (sin(r2 * 10.0) * 0.5 + 0.5) * bright;
+        color.g = (sin(r2 * 10.0 + 2.05) * 0.5 + 0.5) * bright;
+        color.b = (sin(r2 * 10.0 - 2.05) * 0.5 + 0.5) * bright;
+        
+        // 增加一點點邊緣光，讓輪廓更清晰
+        float rim = 1.0 - max(0.0, dot(n, -dir));
+        color += pow(rim, 3.0) * 0.2;
+    }
+    gl_FragColor = vec4(color, 1.0);
+}`;
+
+function draw() {
+    const ratio = 0.85; 
+    canvas.width = Math.floor(window.innerWidth * ratio);
+    canvas.height = Math.floor(window.innerHeight * ratio);
+    gl.viewport(0, 0, canvas.width, canvas.height);
+
+    var aspect = window.innerWidth / window.innerHeight;
+    gl.uniform1f(glx, aspect > 1.0 ? aspect : 1.0);
+    gl.uniform1f(gly, aspect > 1.0 ? 1.0 : 1.0 / aspect);
+    
+    let camX = len * Math.cos(ang1) * Math.cos(ang2) + cenx;
+    let camY = len * Math.sin(ang2) + ceny;
+    let camZ = len * Math.sin(ang1) * Math.cos(ang2) + cenz;
+
+    gl.uniform3f(glorigin, camX, camY, camZ);
+    gl.uniform3f(glright, Math.sin(ang1), 0, -Math.cos(ang1));
+    gl.uniform3f(glup, -Math.sin(ang2) * Math.cos(ang1), Math.cos(ang2), -Math.sin(ang2) * Math.sin(ang1));
+    gl.uniform3f(glforward, -Math.cos(ang1) * Math.cos(ang2), -Math.sin(ang2), -Math.sin(ang1) * Math.cos(ang2));
+    gl.drawArrays(gl.TRIANGLES, 0, 6);
+}
+
+// 觸控邏輯 (維持不變)
+canvas = document.getElementById('c1');
+canvas.addEventListener('touchstart', (e) => {
+    if (e.touches.length === 1) {
+        lastX = e.touches[0].clientX; lastY = e.touches[0].clientY;
+    } else if (e.touches.length === 2) {
+        lastDist = Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY);
+    }
+}, {passive: false});
+
+canvas.addEventListener('touchmove', (e) => {
+    e.preventDefault();
+    if (e.touches.length === 1) {
+        ang1 += (e.touches[0].clientX - lastX) * 0.005;
+        ang2 += (e.touches[0].clientY - lastY) * 0.005;
+        lastX = e.touches[0].clientX; lastY = e.touches[0].clientY;
+    } else if (e.touches.length === 2) {
+        let d = Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY);
+        if (d > 0 && lastDist > 0) {
+            len *= (lastDist / d);
+            lastDist = d;
+        }
+    }
+}, {passive: false});
+
+function animate() {
+    draw();
+    frameCount++;
+    var now = performance.now();
+    if (now - lastFrameTime >= 1000) {
+        document.getElementById("fps").innerText = "FPS: " + frameCount;
+        frameCount = 0; lastFrameTime = now;
+    }
+    requestAnimationFrame(animate);
+}
+
+window.onload = function () {
+    gl = canvas.getContext('webgl');
+    var shaderProgram = gl.createProgram();
+    function compile(type, source) {
+        var s = gl.createShader(type);
+        gl.shaderSource(s, source);
+        gl.compileShader(s);
+        return s;
+    }
+    var vs = compile(gl.VERTEX_SHADER, VSHADER_SOURCE);
+    var fs = compile(gl.FRAGMENT_SHADER, FSHADER_SOURCE);
+    gl.attachShader(shaderProgram, vs); gl.attachShader(shaderProgram, fs);
+    gl.linkProgram(shaderProgram); gl.useProgram(shaderProgram);
+    
+    glposition = gl.getAttribLocation(shaderProgram, 'position');
+    glright = gl.getUniformLocation(shaderProgram, 'right');
+    glforward = gl.getUniformLocation(shaderProgram, 'forward');
+    glup = gl.getUniformLocation(shaderProgram, 'up');
+    glorigin = gl.getUniformLocation(shaderProgram, 'origin');
+    glx = gl.getUniformLocation(shaderProgram, 'x'); gly = gl.getUniformLocation(shaderProgram, 'y');
+
+    var buffer = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 1,-1, 1,1, -1,-1, 1,1, -1,1]), gl.STATIC_DRAW);
+    gl.vertexAttribPointer(glposition, 2, gl.FLOAT, false, 0, 0);
+    gl.enableVertexAttribArray(glposition);
+    animate();
+}
+</script>
+</body>
+</html>

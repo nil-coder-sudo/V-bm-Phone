@@ -3,25 +3,31 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
-    <title>Bright & Classic Rainbow Mandelbulb</title>
+    <title>Bright & Classic Rainbow Mandelbulb - Cross Platform</title>
     <style>
         body, html { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #000; }
-        canvas { display: block; width: 100vw; height: 100vh; }
-        #fps { position: fixed; left: 10px; top: 10px; color: #0f0; font-family: monospace; z-index: 100; font-size: 16px; text-shadow: 1px 1px 2px #000; }
+        canvas { display: block; width: 100vw; height: 100vh; touch-action: none; }
+        #fps { position: fixed; left: 10px; top: 10px; color: #0f0; font-family: monospace; z-index: 100; font-size: 16px; text-shadow: 1px 1px 2px #000; pointer-events: none; }
+        #hint { position: fixed; right: 10px; bottom: 10px; color: rgba(255,255,255,0.5); font-family: sans-serif; font-size: 12px; pointer-events: none; }
     </style>
 </head>
 <body>
     <div id="fps">FPS: 0</div>
+    <div id="hint">PC: 滑鼠拖曳旋轉 / 滾輪縮放 | Mobile: 觸控旋轉 / 雙指縮放</div>
     <canvas id="c1"></canvas>
 
 <script>
 var canvas, gl;
 var glposition, glright, glforward, glup, glorigin, glx, gly;
+
+// 狀態變數
 var lastX = 0, lastY = 0, lastDist = 0;
+var isDragging = false;
 var len = 2.5, ang1 = 2.8, ang2 = 0.4; 
 var cenx = 0, ceny = 0, cenz = 0;
 var frameCount = 0, lastFrameTime = performance.now();
 
+// --- Shader 程式碼 (保持您的虹彩邏輯) ---
 var DE_SOURCE = `
 float map(vec3 p) {
     vec3 z = p;
@@ -83,27 +89,25 @@ void main() {
         vec3 n = calcNormal(p);
         vec3 lightDir = normalize(vec3(0.5, 1.0, 0.5));
         
-        // 保持全亮光照，但稍微降低環境光比例，讓原本顏色更突出
         float diff = max(0.0, dot(n, lightDir));
         float amb = 0.45; 
         float bright = diff * 0.55 + amb;
         
-        // 調回原本的「經典虹彩」算法
-        // 透過調整 r2 的係數 (10.0) 和相位差 (2.05)，找回第一張圖的多色層次感
         float r2 = dot(p, p);
         color.r = (sin(r2 * 10.0) * 0.5 + 0.5) * bright;
         color.g = (sin(r2 * 10.0 + 2.05) * 0.5 + 0.5) * bright;
         color.b = (sin(r2 * 10.0 - 2.05) * 0.5 + 0.5) * bright;
         
-        // 增加一點點邊緣光，讓輪廓更清晰
         float rim = 1.0 - max(0.0, dot(n, -dir));
         color += pow(rim, 3.0) * 0.2;
     }
     gl_FragColor = vec4(color, 1.0);
 }`;
 
+// --- 繪製與動畫邏輯 ---
 function draw() {
-    const ratio = 0.85; 
+    // 效能優化：降採樣渲染 (可視電腦效能調整 0.85 ~ 1.0)
+    const ratio = window.devicePixelRatio > 1 ? 0.75 : 1.0; 
     canvas.width = Math.floor(window.innerWidth * ratio);
     canvas.height = Math.floor(window.innerHeight * ratio);
     gl.viewport(0, 0, canvas.width, canvas.height);
@@ -123,31 +127,6 @@ function draw() {
     gl.drawArrays(gl.TRIANGLES, 0, 6);
 }
 
-// 觸控邏輯 (維持不變)
-canvas = document.getElementById('c1');
-canvas.addEventListener('touchstart', (e) => {
-    if (e.touches.length === 1) {
-        lastX = e.touches[0].clientX; lastY = e.touches[0].clientY;
-    } else if (e.touches.length === 2) {
-        lastDist = Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY);
-    }
-}, {passive: false});
-
-canvas.addEventListener('touchmove', (e) => {
-    e.preventDefault();
-    if (e.touches.length === 1) {
-        ang1 += (e.touches[0].clientX - lastX) * 0.005;
-        ang2 += (e.touches[0].clientY - lastY) * 0.005;
-        lastX = e.touches[0].clientX; lastY = e.touches[0].clientY;
-    } else if (e.touches.length === 2) {
-        let d = Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY);
-        if (d > 0 && lastDist > 0) {
-            len *= (lastDist / d);
-            lastDist = d;
-        }
-    }
-}, {passive: false});
-
 function animate() {
     draw();
     frameCount++;
@@ -159,34 +138,100 @@ function animate() {
     requestAnimationFrame(animate);
 }
 
+// --- 互動控制：自動偵測電腦/手機 ---
+function initControls() {
+    // 1. 電腦滑鼠事件
+    canvas.addEventListener('mousedown', (e) => {
+        isDragging = true;
+        lastX = e.clientX; lastY = e.clientY;
+    });
+
+    window.addEventListener('mousemove', (e) => {
+        if (!isDragging) return;
+        ang1 += (e.clientX - lastX) * 0.005;
+        ang2 += (e.clientY - lastY) * 0.005;
+        lastX = e.clientX; lastY = e.clientY;
+    });
+
+    window.addEventListener('mouseup', () => isDragging = false);
+
+    // 2. 電腦滾輪縮放
+    canvas.addEventListener('wheel', (e) => {
+        e.preventDefault();
+        if (e.deltaY < 0) len *= 0.92;
+        else len *= 1.08;
+        len = Math.max(0.5, Math.min(len, 8.0)); // 限制縮放範圍
+    }, { passive: false });
+
+    // 3. 手機觸控事件
+    canvas.addEventListener('touchstart', (e) => {
+        if (e.touches.length === 1) {
+            lastX = e.touches[0].clientX; lastY = e.touches[0].clientY;
+        } else if (e.touches.length === 2) {
+            lastDist = Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY);
+        }
+    }, {passive: false});
+
+    canvas.addEventListener('touchmove', (e) => {
+        e.preventDefault();
+        if (e.touches.length === 1) {
+            ang1 += (e.touches[0].clientX - lastX) * 0.007; // 手機稍微靈敏一點
+            ang2 += (e.touches[0].clientY - lastY) * 0.007;
+            lastX = e.touches[0].clientX; lastY = e.touches[0].clientY;
+        } else if (e.touches.length === 2) {
+            let d = Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY);
+            if (d > 0 && lastDist > 0) {
+                len *= (lastDist / d);
+                lastDist = d;
+            }
+            len = Math.max(0.5, Math.min(len, 8.0));
+        }
+    }, {passive: false});
+}
+
+// --- 初始化 WebGL ---
 window.onload = function () {
+    canvas = document.getElementById('c1');
     gl = canvas.getContext('webgl');
+    if (!gl) { alert("不支援 WebGL"); return; }
+
     var shaderProgram = gl.createProgram();
     function compile(type, source) {
         var s = gl.createShader(type);
         gl.shaderSource(s, source);
         gl.compileShader(s);
+        if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) {
+            console.error(gl.getShaderInfoLog(s));
+        }
         return s;
     }
+
     var vs = compile(gl.VERTEX_SHADER, VSHADER_SOURCE);
     var fs = compile(gl.FRAGMENT_SHADER, FSHADER_SOURCE);
-    gl.attachShader(shaderProgram, vs); gl.attachShader(shaderProgram, fs);
-    gl.linkProgram(shaderProgram); gl.useProgram(shaderProgram);
+    gl.attachShader(shaderProgram, vs); 
+    gl.attachShader(shaderProgram, fs);
+    gl.linkProgram(shaderProgram); 
+    gl.useProgram(shaderProgram);
     
     glposition = gl.getAttribLocation(shaderProgram, 'position');
     glright = gl.getUniformLocation(shaderProgram, 'right');
     glforward = gl.getUniformLocation(shaderProgram, 'forward');
     glup = gl.getUniformLocation(shaderProgram, 'up');
     glorigin = gl.getUniformLocation(shaderProgram, 'origin');
-    glx = gl.getUniformLocation(shaderProgram, 'x'); gly = gl.getUniformLocation(shaderProgram, 'y');
+    glx = gl.getUniformLocation(shaderProgram, 'x'); 
+    gly = gl.getUniformLocation(shaderProgram, 'y');
 
     var buffer = gl.createBuffer();
     gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
     gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 1,-1, 1,1, -1,-1, 1,1, -1,1]), gl.STATIC_DRAW);
     gl.vertexAttribPointer(glposition, 2, gl.FLOAT, false, 0, 0);
     gl.enableVertexAttribArray(glposition);
+
+    initControls();
     animate();
 }
+
+window.onresize = draw;
 </script>
 </body>
 </html>
